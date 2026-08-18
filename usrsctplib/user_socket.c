@@ -3271,6 +3271,12 @@ usrsctp_crc32c(void *buffer, size_t length)
 	return (base);
 }
 
+int
+usrsctp_get_crc32c_implementation(void)
+{
+	return (sctp_crc32c_implementation());
+}
+
 void
 usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bits)
 {

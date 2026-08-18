@@ -101,6 +101,7 @@ list(APPEND check_programs
 	rtcweb.c
 	st_client.c
 	test_libmgmt.c
+	test_crc32c.c
 	test_timer.c
 	tsctp.c
 	tsctp_upcall.c

@@ -54,6 +54,16 @@
 #include <netinet/sctp_pcb.h>
 #endif
 
+#if defined(__Userspace__) && defined(__linux__) && defined(__aarch64__) && \
+    (BYTE_ORDER == LITTLE_ENDIAN) && !defined(SCTP_DISABLE_ARM64_CRC32C)
+#include <arm_acle.h>
+#include <asm/hwcap.h>
+#include <pthread.h>
+#include <string.h>
+#include <sys/auxv.h>
+#define SCTP_HAVE_ARM64_CRC32C 1
+#endif
+
 #if !(defined(__FreeBSD__) && !defined(__Userspace__))
 /**
  *
@@ -707,6 +717,99 @@ singletable_crc32c(uint32_t crc32c,
 	return (crc32c);
 }
 
+static uint32_t
+software_crc32c(uint32_t crc32c,
+                const unsigned char *buffer,
+                unsigned int length)
+{
+	if (length < 4) {
+		return (singletable_crc32c(crc32c, buffer, length));
+	}
+	return (multitable_crc32c(crc32c, buffer, length));
+}
+
+#if defined(SCTP_HAVE_ARM64_CRC32C)
+typedef uint32_t (*sctp_crc32c_function)(uint32_t,
+                                        const unsigned char *,
+                                        unsigned int);
+
+static pthread_once_t sctp_crc32c_once = PTHREAD_ONCE_INIT;
+static sctp_crc32c_function sctp_crc32c_function_ptr = software_crc32c;
+static int sctp_crc32c_implementation_id = 0;
+
+__attribute__((target("+crc")))
+static uint32_t
+arm64_crc32c(uint32_t crc32c,
+             const unsigned char *buffer,
+             unsigned int length)
+{
+	uint64_t word64;
+	uint32_t word32;
+	uint16_t word16;
+
+	while (length >= sizeof(word64)) {
+		memcpy(&word64, buffer, sizeof(word64));
+		crc32c = __crc32cd(crc32c, word64);
+		buffer += sizeof(word64);
+		length -= sizeof(word64);
+	}
+	if (length >= sizeof(word32)) {
+		memcpy(&word32, buffer, sizeof(word32));
+		crc32c = __crc32cw(crc32c, word32);
+		buffer += sizeof(word32);
+		length -= sizeof(word32);
+	}
+	if (length >= sizeof(word16)) {
+		memcpy(&word16, buffer, sizeof(word16));
+		crc32c = __crc32ch(crc32c, word16);
+		buffer += sizeof(word16);
+		length -= sizeof(word16);
+	}
+	if (length != 0) {
+		crc32c = __crc32cb(crc32c, *buffer);
+	}
+	return (crc32c);
+}
+
+static int
+arm64_crc32c_self_test(void)
+{
+	static const unsigned int lengths[] = {
+		0, 1, 2, 3, 4, 7, 8, 15, 31, 63, 127, 255
+	};
+	static const uint32_t initial_values[] = {
+		0, 0xffffffff, 0x12345678
+	};
+	unsigned char data[263];
+	unsigned int i, j, offset;
+
+	for (i = 0; i < sizeof(data); i++) {
+		data[i] = (unsigned char) ((i * 37U) ^ (i >> 1));
+	}
+	for (i = 0; i < sizeof(initial_values) / sizeof(initial_values[0]); i++) {
+		for (j = 0; j < sizeof(lengths) / sizeof(lengths[0]); j++) {
+			for (offset = 0; offset < 8; offset++) {
+				if (software_crc32c(initial_values[i], data + offset, lengths[j]) !=
+				    arm64_crc32c(initial_values[i], data + offset, lengths[j])) {
+					return (0);
+				}
+			}
+		}
+	}
+	return (1);
+}
+
+static void
+initialize_crc32c_implementation(void)
+{
+	if (((getauxval(AT_HWCAP) & HWCAP_CRC32) != 0) &&
+	    arm64_crc32c_self_test()) {
+		sctp_crc32c_function_ptr = arm64_crc32c;
+		sctp_crc32c_implementation_id = 1;
+	}
+}
+#endif
+
 #if defined(__Userspace__)
 uint32_t
 #else
@@ -716,12 +819,26 @@ calculate_crc32c(uint32_t crc32c,
                  const unsigned char *buffer,
                  unsigned int length)
 {
-	if (length < 4) {
-		return (singletable_crc32c(crc32c, buffer, length));
-	} else {
-		return (multitable_crc32c(crc32c, buffer, length));
-	}
+#if defined(SCTP_HAVE_ARM64_CRC32C)
+	(void)pthread_once(&sctp_crc32c_once, initialize_crc32c_implementation);
+	return (sctp_crc32c_function_ptr(crc32c, buffer, length));
+#else
+	return (software_crc32c(crc32c, buffer, length));
+#endif
 }
+
+#if defined(__Userspace__)
+int
+sctp_crc32c_implementation(void)
+{
+#if defined(SCTP_HAVE_ARM64_CRC32C)
+	(void)pthread_once(&sctp_crc32c_once, initialize_crc32c_implementation);
+	return (sctp_crc32c_implementation_id);
+#else
+	return (0);
+#endif
+}
+#endif
 
 #endif
 #if defined(__Userspace__)
@@ -816,4 +933,3 @@ sctp_delayed_cksum(struct mbuf *m, uint32_t offset)
 }
 #endif
 #endif
-

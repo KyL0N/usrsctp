@@ -1071,6 +1071,12 @@ usrsctp_disable_crc32c_offload(void);
 uint32_t
 usrsctp_crc32c(void *, size_t);
 
+#define USRSCTP_CRC32C_SOFTWARE 0
+#define USRSCTP_CRC32C_ARM64    1
+
+int
+usrsctp_get_crc32c_implementation(void);
+
 #define USRSCTP_TUNABLE_DECL(__field)               \
 int usrsctp_tunable_set_ ## __field(uint32_t value);\
 uint32_t usrsctp_sysctl_get_ ## __field(void);
