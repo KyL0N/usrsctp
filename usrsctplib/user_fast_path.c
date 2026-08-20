@@ -79,17 +79,6 @@ sctp_fast_path_record_input(int borrowed_sack, size_t length)
 	}
 }
 
-void
-sctp_fast_path_record_deferred_send(void)
-{
-	SCTP_STATS_ADD(deferred_send_calls, 1);
-}
-
-void
-sctp_fast_path_record_flush(void)
-{
-	SCTP_STATS_ADD(flush_calls, 1);
-}
 #endif
 
 int
@@ -169,8 +158,6 @@ usrsctp_get_sender_fast_path_stats(struct usrsctp_sender_fast_path_stats *stats)
 	stats->input_borrowed_sack_bytes = SCTP_STATS_LOAD(input_borrowed_sack_bytes);
 	stats->input_copied_packets = SCTP_STATS_LOAD(input_copied_packets);
 	stats->input_copied_bytes = SCTP_STATS_LOAD(input_copied_bytes);
-	stats->deferred_send_calls = SCTP_STATS_LOAD(deferred_send_calls);
-	stats->flush_calls = SCTP_STATS_LOAD(flush_calls);
 #endif
 }
 
@@ -188,7 +175,5 @@ usrsctp_reset_sender_fast_path_stats(void)
 	SCTP_STATS_CLEAR(input_borrowed_sack_bytes);
 	SCTP_STATS_CLEAR(input_copied_packets);
 	SCTP_STATS_CLEAR(input_copied_bytes);
-	SCTP_STATS_CLEAR(deferred_send_calls);
-	SCTP_STATS_CLEAR(flush_calls);
 #endif
 }

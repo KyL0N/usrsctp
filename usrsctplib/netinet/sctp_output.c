@@ -13574,15 +13574,10 @@ sctp_lower_sosend(struct socket *so,
 	bool some_on_control;
 	bool got_all_of_the_send = false;
 	bool non_blocking = false;
-	bool defer_output = false;
 
 	error = 0;
 	net = NULL;
 	stcb = NULL;
-#if defined(__Userspace__)
-	defer_output = (flags & SCTP_SEND_DEFER_OUTPUT) != 0;
-	flags &= ~SCTP_SEND_DEFER_OUTPUT;
-#endif
 
 #if defined(__APPLE__) && !defined(__Userspace__)
 	sctp_lock_assert(so);
@@ -14861,27 +14856,21 @@ skip_out_eof:
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 	NET_EPOCH_ENTER(et);
 #endif
-	if (defer_output) {
-#if defined(__Userspace__)
-		sctp_fast_path_record_deferred_send();
-#endif
-	} else {
-		if ((queue_only == 0) && (nagle_applies == 0) && (asoc->peers_rwnd && un_sent)) {
-			sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_USR_SEND, SCTP_SO_LOCKED);
-		} else if ((queue_only == 0) &&
-		           (asoc->peers_rwnd == 0) &&
-		           (asoc->total_flight == 0)) {
-			/* We get to have a probe outstanding */
-			sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_USR_SEND, SCTP_SO_LOCKED);
-		} else if (some_on_control) {
-			int num_out, reason;
+	if ((queue_only == 0) && (nagle_applies == 0) && (asoc->peers_rwnd && un_sent)) {
+		sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_USR_SEND, SCTP_SO_LOCKED);
+	} else if ((queue_only == 0) &&
+	           (asoc->peers_rwnd == 0) &&
+	           (asoc->total_flight == 0)) {
+		/* We get to have a probe outstanding */
+		sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_USR_SEND, SCTP_SO_LOCKED);
+	} else if (some_on_control) {
+		int num_out, reason;
 
-			/* Here we do control only */
-			(void)sctp_med_chunk_output(inp, stcb, asoc, &num_out,
-			                            &reason, 1, 1, &now, &now_filled,
-			                            sctp_get_frag_point(stcb),
-			                            SCTP_SO_LOCKED);
-		}
+		/* Here we do control only */
+		(void)sctp_med_chunk_output(inp, stcb, asoc, &num_out,
+		                            &reason, 1, 1, &now, &now_filled,
+		                            sctp_get_frag_point(stcb),
+		                            SCTP_SO_LOCKED);
 	}
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 	NET_EPOCH_EXIT(et);

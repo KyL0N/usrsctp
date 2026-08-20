@@ -961,14 +961,6 @@ usrsctp_sendv(struct socket *so,
               unsigned int infotype,
               int flags);
 
-/* Queue this send without immediately running the association output path.
- * A later send without this flag, or usrsctp_flush(), releases the queued
- * data. This is intended for a short, externally serialized batch only. */
-#define USRSCTP_SENDV_DEFER_OUTPUT 0x40000000
-
-int
-usrsctp_flush(struct socket *so);
-
 ssize_t
 usrsctp_recvv(struct socket *so,
               void *dbuf,
@@ -1050,8 +1042,6 @@ struct usrsctp_sender_fast_path_stats {
 	uint64_t input_borrowed_sack_bytes;
 	uint64_t input_copied_packets;
 	uint64_t input_copied_bytes;
-	uint64_t deferred_send_calls;
-	uint64_t flush_calls;
 };
 #endif
 

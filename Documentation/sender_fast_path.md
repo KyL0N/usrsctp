@@ -1,9 +1,10 @@
 # AF_CONN sender fast path
 
-This fork carries an opt-in, benchmarkable fast path for the libkvswebrtc
+This fork carries a small, benchmarkable fast path for the libkvswebrtc
 DataChannel sender. The target is one AF_CONN SCTP association carrying several
-DataChannels over DTLS. It does not change SCTP, DCEP, DTLS, or browser-visible
-DataChannel semantics.
+DataChannels over DTLS. The safe single-mbuf output path is always enabled;
+the more speculative scratch and borrowed-input paths are opt-in. None of the
+paths changes SCTP, DCEP, DTLS, or browser-visible DataChannel semantics.
 
 ## Why this is not a general "zero-copy SCTP" patch
 
@@ -58,19 +59,20 @@ then restores it. It hashes the prefix, four zero bytes, and suffix instead.
 This makes the borrowed storage truly read-only and avoids dirtying its cache
 line.
 
-### Short send defer/flush
+### Rejected send defer/flush experiment
 
-`USRSCTP_SENDV_DEFER_OUTPUT` queues one accepted message without running the
-final association output pass. A following normal send releases the queued
-messages, allowing independent DataChannel messages to share SCTP packets while
-preserving their stream id, PPID, ordering, reliability, and message boundary.
-`usrsctp_flush()` exists for the error path so an accepted prefix is never
-stranded.
+An earlier experiment added `USRSCTP_SENDV_DEFER_OUTPUT` and `usrsctp_flush()`
+to postpone the final association output pass across a short group of
+independent DataChannel writes. It preserved stream ids, PPIDs, reliability,
+ordering, and message boundaries, but the target-host A/B result was strongly
+negative for the important 25 x 1 Mbit/s case.
 
-This flag is a short batching hint, not a transaction: send-buffer pressure,
-control traffic, timers, or another serialized stack entry can still cause
-output. The caller must serialize sends for the association and must not hold a
-deferred batch across an event-loop turn.
+The experiment reduced CPU in the application send-pump thread while moving
+more output work into the connection listener, SACK, and timer contexts. Total
+sender CPU/MB increased by 19.69% versus the pre-fast-path baseline and by
+23.74% versus scratch plus borrowed-SACK. Weak-link CPU also regressed by 2.06%.
+The public flag, flush API, counters, and SDK integration were therefore removed
+rather than left as a risky dormant feature.
 
 ## Build controls and diagnostics
 
@@ -78,56 +80,63 @@ The CMake controls are:
 
 | Option | Default | Purpose |
 |---|---:|---|
-| `sctp_af_conn_output_scratch` | ON | direct/scratch AF_CONN output |
+| direct single-mbuf output | always on | pass caller-owned synchronous output straight to the AF_CONN callback |
+| `sctp_af_conn_output_scratch` | OFF | flatten short multi-mbuf output in one 2 KiB TLS slot |
 | `sctp_af_conn_output_scratch_size` | 2048 | bounded per-calling-thread storage |
-| `sctp_borrow_sack_input` | ON | read-only pure-SACK input wrapper |
+| `sctp_borrow_sack_input` | OFF | read-only pure-SACK input wrapper |
 | `sctp_fast_path_stats` | OFF | atomic per-packet path counters |
 
 Leave statistics off in CPU qualification runs. With them enabled,
 `usrsctp_get_sender_fast_path_stats()` reports direct, scratch, heap, borrowed,
-copied, deferred-send, and explicit-flush counts. The `features` bitmap states
-which paths were compiled in even when counters are disabled.
+and copied packet and byte counts. The `features` bitmap states which paths
+were compiled in even when counters are disabled. Counters are process-wide;
+reset them only while traffic is stopped.
 
 ## Memory-pool and zero-copy decisions
 
 | Candidate | Decision | Reason and promotion condition |
 |---|---|---|
-| One TLS AF_CONN packet scratch slot | implemented | no shared lock; removes a known allocation; heap fallback is bounded and observable |
+| Direct single-mbuf AF_CONN output | promoted | synchronous callback lifetime makes this a real zero-copy boundary; tiny implementation and +2.59% CPU/MB in 4 x 10, neutral elsewhere |
+| One TLS AF_CONN packet scratch slot | experimental, default OFF | no shared lock and bounded heap fallback, but target results were mixed and below the promotion gate |
 | General global mbuf/cluster pool | rejected now | allocator ceiling is low and a global free-list adds contention; reconsider only if target perf shows allocator self cost above 3-5% |
 | Per-association mbuf slab | investigate only with evidence | may improve locality, but producer/SACK/timer threads can free on different threads and association teardown becomes more complex |
 | Per-thread mbuf cache | rejected now | cross-thread frees cause imbalance; glibc tcache already provides the simple version |
 | Borrow all inbound DTLS plaintext | unsafe | DATA may outlive the callback; needs an owned-buffer release callback threaded through reassembly and socket delivery |
-| Borrow exact pure SACK | implemented | synchronous control processing and exact packet classifier give a bounded lifetime |
+| Borrow exact pure SACK | experimental, default OFF | synchronous control processing and exact packet classifier give a bounded lifetime; clean 25 x 1 improved, weak-link CPU and goodput regressed |
 | Borrow application video until ACK | rejected | requires a new completion/cancellation API, pins large frames through loss, and still does not bypass DTLS flatten/encryption |
 | Scatter/gather AF_CONN output | blocked by current DTLS API | useful only together with a DTLS record API/BIO that accepts and owns iovecs; changing only usrsctp moves the copy downstream |
-| Coalesce several DataChannel messages | implemented as defer hint | reduces SCTP/DTLS/UDP packet work without merging browser-visible messages; must be weak-link gated by the caller |
+| Defer several independent sends | removed after A/B | moved work to receive/timer contexts and regressed 25 x 1 CPU/MB by 19.69% |
 | Pool application framing buffers | upper-layer work | it can help high-frame-rate 25-channel ingestion, but it is not a usrsctp allocation and must be measured separately |
 
 ## Qualification matrix
 
-Measure sender CPU as CPU milliseconds per payload megabyte completed at the
-receiver. Run ABBA repeats with the receiver binary fixed so the sender change
-is isolated:
+Sender CPU was measured as CPU milliseconds per payload megabyte completed at
+the receiver. The receiver binary was fixed and the sender stages were
+interleaved. Values below are medians; positive percentages are reductions
+versus B0.
 
-| Stage | scratch | borrowed SACK | deferred batch |
-|---|---:|---:|---:|
-| M0 | OFF | OFF | OFF |
-| M1 | ON | OFF | OFF |
-| M2 | ON | ON | OFF |
-| M3 | ON | ON | ON |
+| Stage | Change | 4 x 10 CPU ms/MB | 25 x 1 CPU ms/MB | weak CPU ms/MB | weak goodput Mbit/s |
+|---|---|---:|---:|---:|---:|
+| B0 | previous fork | 138.764 | 205.688 | 175.712 | 23.411 |
+| M0 | direct output only | 135.169 (+2.59%) | 206.073 (-0.19%) | 175.199 (+0.29%) | 24.100 |
+| M1 | M0 + TLS scratch | 137.160 (+1.16%) | 203.195 (+1.21%) | 175.518 (+0.11%) | 24.078 |
+| M2 | M1 + borrowed SACK | 136.568 (+1.58%) | 198.958 (+3.27%) | 178.345 (-1.50%) | 23.156 |
+| M3 | M2 + deferred sends | 134.936 (+2.76%) | 246.181 (-19.69%) | 179.333 (-2.06%) | 23.683 |
 
-Each stage must cover clean 4 x 10 Mbit/s, clean 25 x 1 Mbit/s, and the frozen
-weak profile. Record delivered bytes, per-channel rates, SCTP/UDP packet count,
-retransmissions, SRTT/cwnd/rwnd, EAGAIN, context switches, RSS, CRC/malformed
-errors, complete frames, and recovery latency. Enable fast-path counters only
-in a separate diagnostic run.
+All clean runs met exact aggregate and per-channel rate gates with fairness
+1.0, zero CRC failures, zero malformed messages, and no active incomplete
+frames at shutdown. The weak case intentionally offered 40 Mbit/s into a
+30 Mbit/s / 0.5% loss path; it retained zero CRC and malformed failures and no
+active incomplete frames at shutdown. Historical incomplete-frame expirations
+under overload/loss are expected and were not misreported as corruption.
 
 A path is promoted only when its clean median improves sender CPU/MB by at
 least 3%, confidence intervals do not overlap excessive run noise, all clean
 rate/integrity gates pass, and weak-path delivery, fairness, recovery, and
 memory do not regress materially. A sub-3% result can be retained only when it
 removes an identified pathological allocation without raising complexity at
-runtime.
+runtime. M0 meets the narrow low-complexity exception; M1 and M2 remain explicit
+diagnostic options; M3 failed and was deleted.
 
 ## Expected ceiling
 

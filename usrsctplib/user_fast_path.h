@@ -29,8 +29,6 @@ struct usrsctp_sender_fast_path_stats {
 	uint64_t input_borrowed_sack_bytes;
 	uint64_t input_copied_packets;
 	uint64_t input_copied_bytes;
-	uint64_t deferred_send_calls;
-	uint64_t flush_calls;
 };
 #endif
 
@@ -45,18 +43,13 @@ int sctp_userspace_conn_output_mbuf(struct mbuf *m, size_t length,
 #define SCTP_FAST_PATH_OUTPUT_DIRECT  0
 #define SCTP_FAST_PATH_OUTPUT_SCRATCH 1
 #define SCTP_FAST_PATH_OUTPUT_HEAP    2
-#define SCTP_SEND_DEFER_OUTPUT 0x40000000
 
 #if defined(SCTP_FAST_PATH_STATS)
 void sctp_fast_path_record_output(unsigned int path, size_t length);
 void sctp_fast_path_record_input(int borrowed_sack, size_t length);
-void sctp_fast_path_record_deferred_send(void);
-void sctp_fast_path_record_flush(void);
 #else
 #define sctp_fast_path_record_output(path, length) do { (void)(path); (void)(length); } while (0)
 #define sctp_fast_path_record_input(borrowed, length) do { (void)(borrowed); (void)(length); } while (0)
-#define sctp_fast_path_record_deferred_send() do { } while (0)
-#define sctp_fast_path_record_flush() do { } while (0)
 #endif
 
 void usrsctp_get_sender_fast_path_stats(struct usrsctp_sender_fast_path_stats *stats);

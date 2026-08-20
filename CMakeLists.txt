@@ -84,12 +84,12 @@ option(sctp_sanitizer_memory "Compile with memory sanitizer" 0)
 option(sctp_build_fuzzer "Compile in clang fuzzing mode" 0)
 
 option(sctp_af_conn_output_scratch
-       "Reuse a per-thread AF_CONN flattening buffer instead of allocating one per packet" 1)
+       "Reuse a per-thread AF_CONN flattening buffer instead of allocating one per packet" 0)
 set(sctp_af_conn_output_scratch_size "2048" CACHE STRING
     "Bytes reserved per calling thread for AF_CONN packet flattening")
 
 option(sctp_borrow_sack_input
-       "Process single SACK/NR-SACK AF_CONN packets from caller-owned storage without copying" 1)
+       "Process single SACK/NR-SACK AF_CONN packets from caller-owned storage without copying" 0)
 
 option(sctp_fast_path_stats
        "Collect per-packet sender fast-path counters (benchmark/debug only)" 0)

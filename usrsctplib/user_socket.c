@@ -40,7 +40,6 @@
 #include <netinet/sctp_var.h>
 #include <netinet/sctp_sysctl.h>
 #include <netinet/sctp_input.h>
-#include <netinet/sctp_output.h>
 #include <netinet/sctp_peeloff.h>
 #include <netinet/sctp_callout.h>
 #include <netinet/sctp_crc32.h>
@@ -909,51 +908,6 @@ usrsctp_sendv(struct socket *so,
 		return (-1);
 	}
 }
-
-int
-usrsctp_flush(struct socket *so)
-{
-	struct sctp_inpcb *inp;
-	struct sctp_tcb *stcb;
-
-	if (so == NULL) {
-		errno = EBADF;
-		return (-1);
-	}
-	inp = (struct sctp_inpcb *)so->so_pcb;
-	if (inp == NULL) {
-		errno = EINVAL;
-		return (-1);
-	}
-	SCTP_INP_RLOCK(inp);
-	if ((inp->sctp_flags & (SCTP_PCB_FLAGS_CONNECTED |
-	                       SCTP_PCB_FLAGS_IN_TCPPOOL)) == 0) {
-		SCTP_INP_RUNLOCK(inp);
-		errno = EOPNOTSUPP;
-		return (-1);
-	}
-	stcb = LIST_FIRST(&inp->sctp_asoc_list);
-	if (stcb != NULL) {
-		SCTP_TCB_LOCK(stcb);
-	}
-	SCTP_INP_RUNLOCK(inp);
-	if (stcb == NULL) {
-		errno = ENOTCONN;
-		return (-1);
-	}
-	if ((stcb->asoc.state & SCTP_STATE_ABOUT_TO_BE_FREED) ||
-	    (stcb->asoc.state & SCTP_STATE_WAS_ABORTED)) {
-		SCTP_TCB_UNLOCK(stcb);
-		errno = ECONNRESET;
-		return (-1);
-	}
-	sctp_fast_path_record_flush();
-	sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_USR_SEND,
-	                  SCTP_SO_LOCKED);
-	SCTP_TCB_UNLOCK(stcb);
-	return (0);
-}
-
 
 ssize_t
 userspace_sctp_sendmbuf(struct socket *so,
