@@ -5734,9 +5734,16 @@ sctp_common_input_processing(struct mbuf **mm, int iphlen, int offset, int lengt
 			uint32_t cksum_calculated;
 
 validate_cksum:
-			sh->checksum = 0;
-			cksum_calculated = sctp_calculate_cksum(m, iphlen);
-			sh->checksum = cksum_in_hdr;
+#if defined(__Userspace__)
+			if ((m->m_flags & M_RDONLY) != 0) {
+				cksum_calculated = sctp_calculate_cksum_with_zeroed_checksum(m, iphlen);
+			} else
+#endif
+			{
+				sh->checksum = 0;
+				cksum_calculated = sctp_calculate_cksum(m, iphlen);
+				sh->checksum = cksum_in_hdr;
+			}
 			if (cksum_calculated != cksum_in_hdr) {
 				if (stcb_looked_up) {
 					/*

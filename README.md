@@ -7,4 +7,8 @@ This is a userland SCTP stack supporting FreeBSD, OpenBSD, Linux, Mac OS X and W
 
 See [manual](Manual.md) for more information.
 
+The KyL0N fork's AF_CONN/DataChannel sender fast-path design and its zero-copy
+and memory-pool boundaries are documented in
+[Documentation/sender_fast_path.md](Documentation/sender_fast_path.md).
+
 The status of continuous integration testing is available from our [Buildbot](http://buildbot.nplab.de:18010/#/console).

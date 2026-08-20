@@ -900,6 +900,37 @@ sctp_calculate_cksum(struct mbuf *m, int32_t offset)
 	return (sctp_finalize_crc32c(base));
 }
 
+/*
+ * Validate an SCTP packet without modifying its common header. In addition to
+ * allowing read-only input storage, this avoids dirtying the cache line that
+ * contains the inbound packet merely to replace and restore four bytes.
+ */
+uint32_t
+sctp_calculate_cksum_with_zeroed_checksum(struct mbuf *m, int32_t offset)
+{
+	static const unsigned char zero_checksum[sizeof(uint32_t)] = { 0, 0, 0, 0 };
+	uint32_t base;
+	int checksum_offset, suffix_offset, suffix_length;
+
+	M_ASSERTPKTHDR(m);
+	checksum_offset = offset + (int)offsetof(struct sctphdr, checksum);
+	suffix_offset = checksum_offset + (int)sizeof(uint32_t);
+	KASSERT((offset >= 0) && (suffix_offset <= m->m_pkthdr.len),
+	    ("%s: invalid SCTP header offset %d for packet length %d",
+	     __func__, offset, m->m_pkthdr.len));
+
+	base = 0xffffffff;
+	(void)m_apply(m, offset, checksum_offset - offset,
+	              sctp_calculate_cksum_cb, &base);
+	base = calculate_crc32c(base, zero_checksum, sizeof(zero_checksum));
+	suffix_length = m->m_pkthdr.len - suffix_offset;
+	if (suffix_length > 0) {
+		(void)m_apply(m, suffix_offset, suffix_length,
+		              sctp_calculate_cksum_cb, &base);
+	}
+	return (sctp_finalize_crc32c(base));
+}
+
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 #if defined(SCTP) || defined(SCTP_SUPPORT)
 

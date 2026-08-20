@@ -39,6 +39,8 @@
 #include <minmax.h>
 #endif
 
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 /* #include <sys/param.h> This defines MSIZE 256 */
@@ -183,6 +185,36 @@ m_gethdr(int how, short type)
 #endif
 	}
 	return mret;
+}
+
+/*
+ * Wrap storage that remains valid for the duration of synchronous input
+ * processing. This form must not be used for DATA or any chunk that can be
+ * retained on an association queue.
+ */
+struct mbuf *
+m_get_borrowed(const void *buffer, size_t length, short type)
+{
+	struct mbuf *m;
+
+	if ((buffer == NULL) || (length > INT_MAX) || (length > UINT_MAX)) {
+		return (NULL);
+	}
+	m = m_gethdr(M_NOWAIT, type);
+	if (m == NULL) {
+		return (NULL);
+	}
+	m->m_flags |= M_EXT | M_RDONLY;
+	m->m_ext.ext_buf = (caddr_t)(uintptr_t)buffer;
+	m->m_data = m->m_ext.ext_buf;
+	m->m_ext.ext_free = NULL;
+	m->m_ext.ext_args = NULL;
+	m->m_ext.ext_size = (u_int)length;
+	m->m_ext.ext_type = EXT_BORROWED;
+	m->m_ext.ref_cnt = NULL;
+	m->m_len = (int)length;
+	m->m_pkthdr.len = (int)length;
+	return (m);
 }
 
 /* __Userspace__ */
@@ -752,6 +784,25 @@ mb_free_ext(struct mbuf *m)
 	int skipmbuf;
 
 	KASSERT((m->m_flags & M_EXT) == M_EXT, ("%s: M_EXT not set", __func__));
+	if (m->m_ext.ext_type == EXT_BORROWED) {
+		KASSERT((m->m_flags & M_RDONLY) != 0,
+		        ("%s: borrowed mbuf is writable", __func__));
+		if (m->m_flags & M_NOFREE) {
+			return;
+		}
+		m->m_ext.ext_buf = NULL;
+		m->m_ext.ext_free = NULL;
+		m->m_ext.ext_args = NULL;
+		m->m_ext.ref_cnt = NULL;
+		m->m_ext.ext_size = 0;
+		m->m_ext.ext_type = 0;
+		m->m_flags &= ~(M_EXT | M_RDONLY);
+#if defined(SCTP_SIMPLE_ALLOCATOR)
+		mb_dtor_mbuf(m, NULL);
+#endif
+		SCTP_ZONE_FREE(zone_mbuf, m);
+		return;
+	}
 	KASSERT(m->m_ext.ref_cnt != NULL, ("%s: ref_cnt not set", __func__));
 
 	/*

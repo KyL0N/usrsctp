@@ -33,6 +33,7 @@ EXTRA_DIST             = Makefile.nmake
 lib_LTLIBRARIES        = libusrsctp.la
 libusrsctp_la_SOURCES  = user_atomic.h \
                          user_environment.c user_environment.h \
+                         user_fast_path.c user_fast_path.h \
                          user_inpcb.h \
                          user_ip_icmp.h \
                          user_ip6_var.h \
@@ -78,4 +79,3 @@ libusrsctp_la_SOURCES  = user_atomic.h \
 libusrsctp_la_CFLAGS = $(LIBCFLAGS)
 libusrsctp_la_LDFLAGS = -version-info 2:0:0
 include_HEADERS = usrsctp.h
-

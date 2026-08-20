@@ -32,15 +32,19 @@
  *
  */
 
+#include <limits.h>
+
 #include <netinet/sctp_os.h>
 #include <netinet/sctp_pcb.h>
 #include <netinet/sctputil.h>
 #include <netinet/sctp_var.h>
 #include <netinet/sctp_sysctl.h>
 #include <netinet/sctp_input.h>
+#include <netinet/sctp_output.h>
 #include <netinet/sctp_peeloff.h>
 #include <netinet/sctp_callout.h>
 #include <netinet/sctp_crc32.h>
+#include <user_fast_path.h>
 #ifdef INET6
 #include <netinet6/sctp6_var.h>
 #endif
@@ -904,6 +908,50 @@ usrsctp_sendv(struct socket *so,
 	} else {
 		return (-1);
 	}
+}
+
+int
+usrsctp_flush(struct socket *so)
+{
+	struct sctp_inpcb *inp;
+	struct sctp_tcb *stcb;
+
+	if (so == NULL) {
+		errno = EBADF;
+		return (-1);
+	}
+	inp = (struct sctp_inpcb *)so->so_pcb;
+	if (inp == NULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	SCTP_INP_RLOCK(inp);
+	if ((inp->sctp_flags & (SCTP_PCB_FLAGS_CONNECTED |
+	                       SCTP_PCB_FLAGS_IN_TCPPOOL)) == 0) {
+		SCTP_INP_RUNLOCK(inp);
+		errno = EOPNOTSUPP;
+		return (-1);
+	}
+	stcb = LIST_FIRST(&inp->sctp_asoc_list);
+	if (stcb != NULL) {
+		SCTP_TCB_LOCK(stcb);
+	}
+	SCTP_INP_RUNLOCK(inp);
+	if (stcb == NULL) {
+		errno = ENOTCONN;
+		return (-1);
+	}
+	if ((stcb->asoc.state & SCTP_STATE_ABOUT_TO_BE_FREED) ||
+	    (stcb->asoc.state & SCTP_STATE_WAS_ABORTED)) {
+		SCTP_TCB_UNLOCK(stcb);
+		errno = ECONNRESET;
+		return (-1);
+	}
+	sctp_fast_path_record_flush();
+	sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_USR_SEND,
+	                  SCTP_SO_LOCKED);
+	SCTP_TCB_UNLOCK(stcb);
+	return (0);
 }
 
 
@@ -3277,6 +3325,40 @@ usrsctp_get_crc32c_implementation(void)
 	return (sctp_crc32c_implementation());
 }
 
+#if defined(SCTP_BORROW_SACK_INPUT)
+static int
+usrsctp_is_single_sack_packet(const void *buffer, size_t length)
+{
+	const unsigned char *bytes;
+	uint16_t chunk_length;
+	uint8_t chunk_type;
+	size_t minimum_length, padded_length;
+
+	minimum_length = sizeof(struct sctphdr) + sizeof(struct sctp_chunkhdr);
+	if ((buffer == NULL) || (length < minimum_length) || (length > INT_MAX)) {
+		return (0);
+	}
+	bytes = (const unsigned char *)buffer;
+	chunk_type = bytes[sizeof(struct sctphdr)];
+	if ((chunk_type != SCTP_SELECTIVE_ACK) &&
+	    (chunk_type != SCTP_NR_SELECTIVE_ACK)) {
+		return (0);
+	}
+	memcpy(&chunk_length,
+	       bytes + sizeof(struct sctphdr) + offsetof(struct sctp_chunkhdr, chunk_length),
+	       sizeof(chunk_length));
+	chunk_length = ntohs(chunk_length);
+	if (((chunk_type == SCTP_SELECTIVE_ACK) &&
+	     (chunk_length < sizeof(struct sctp_sack_chunk))) ||
+	    ((chunk_type == SCTP_NR_SELECTIVE_ACK) &&
+	     (chunk_length < sizeof(struct sctp_nr_sack_chunk)))) {
+		return (0);
+	}
+	padded_length = sizeof(struct sctphdr) + (size_t)SCTP_SIZE32(chunk_length);
+	return (padded_length == length);
+}
+#endif
+
 void
 usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bits)
 {
@@ -3285,9 +3367,14 @@ usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bit
 	struct sctphdr *sh;
 	struct sctp_chunkhdr *ch;
 	int remaining, offset;
+	int borrowed_sack;
 
 	SCTP_STAT_INCR(sctps_recvpackets);
 	SCTP_STAT_INCR_COUNTER64(sctps_inpackets);
+	if ((buffer == NULL) || (length > INT_MAX)) {
+		SCTP_STAT_INCR(sctps_hdrops);
+		return;
+	}
 	memset(&src, 0, sizeof(struct sockaddr_conn));
 	src.sconn_family = AF_CONN;
 #ifdef HAVE_SCONN_LEN
@@ -3300,20 +3387,32 @@ usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bit
 	dst.sconn_len = sizeof(struct sockaddr_conn);
 #endif
 	dst.sconn_addr = addr;
-	if ((m = sctp_get_mbuf_for_msg((unsigned int)length, 1, M_NOWAIT, 0, MT_DATA)) == NULL) {
+	borrowed_sack = 0;
+#if defined(SCTP_BORROW_SACK_INPUT)
+	borrowed_sack = usrsctp_is_single_sack_packet(buffer, length);
+#endif
+	if (borrowed_sack) {
+		m = m_get_borrowed(buffer, length, MT_DATA);
+	} else {
+		m = sctp_get_mbuf_for_msg((unsigned int)length, 1, M_NOWAIT, 0, MT_DATA);
+	}
+	if (m == NULL) {
 		return;
 	}
-	/* Set the lengths fields of the mbuf chain.
-	 * This is expected by m_copyback().
-	 */
-	remaining = (int)length;
-	for (mm = m; mm != NULL; mm = mm->m_next) {
-		mm->m_len = min((int)M_SIZE(mm), remaining);
-		m->m_pkthdr.len += mm->m_len;
-		remaining -= mm->m_len;
+	if (!borrowed_sack) {
+		/* Set the lengths fields of the mbuf chain.
+		 * This is expected by m_copyback().
+		 */
+		remaining = (int)length;
+		for (mm = m; mm != NULL; mm = mm->m_next) {
+			mm->m_len = min((int)M_SIZE(mm), remaining);
+			m->m_pkthdr.len += mm->m_len;
+			remaining -= mm->m_len;
+		}
+		KASSERT(remaining == 0, ("usrsctp_conninput: %zu bytes left", remaining));
+		m_copyback(m, 0, (int)length, (caddr_t)buffer);
 	}
-	KASSERT(remaining == 0, ("usrsctp_conninput: %zu bytes left", remaining));
-	m_copyback(m, 0, (int)length, (caddr_t)buffer);
+	sctp_fast_path_record_input(borrowed_sack, length);
 	offset = sizeof(struct sctphdr) + sizeof(struct sctp_chunkhdr);
 	if (SCTP_BUF_LEN(m) < offset) {
 		if ((m = m_pullup(m, offset)) == NULL) {

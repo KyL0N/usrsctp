@@ -106,6 +106,7 @@ struct clust_args {
 };
 
 struct mbuf *    m_split(struct mbuf *, int, int);
+struct mbuf *    m_get_borrowed(const void *, size_t, short);
 void             m_cat(struct mbuf *m, struct mbuf *n);
 void		 m_adj(struct mbuf *, int);
 void  mb_free_ext(struct mbuf *);
@@ -278,6 +279,7 @@ struct mbuf {
 #define	EXT_MOD_TYPE	200	/* custom module's ext_buf type */
 #define	EXT_DISPOSABLE	300	/* can throw this buffer away w/page flipping */
 #define	EXT_EXTREF	400	/* has externally maintained ref_cnt ptr */
+#define	EXT_BORROWED	401	/* synchronous caller-owned read-only storage */
 
 
 /*

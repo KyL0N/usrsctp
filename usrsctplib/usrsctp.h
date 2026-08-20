@@ -961,6 +961,14 @@ usrsctp_sendv(struct socket *so,
               unsigned int infotype,
               int flags);
 
+/* Queue this send without immediately running the association output path.
+ * A later send without this flag, or usrsctp_flush(), releases the queued
+ * data. This is intended for a short, externally serialized batch only. */
+#define USRSCTP_SENDV_DEFER_OUTPUT 0x40000000
+
+int
+usrsctp_flush(struct socket *so);
+
 ssize_t
 usrsctp_recvv(struct socket *so,
               void *dbuf,
@@ -1022,6 +1030,37 @@ usrsctp_shutdown(struct socket *so, int how);
 
 void
 usrsctp_conninput(void *, const void *, size_t, uint8_t);
+
+#define USRSCTP_SENDER_FAST_PATH_STATS_VERSION 1
+#define USRSCTP_SENDER_FAST_PATH_FEATURE_OUTPUT_SCRATCH 0x00000001U
+#define USRSCTP_SENDER_FAST_PATH_FEATURE_BORROW_SACK    0x00000002U
+#define USRSCTP_SENDER_FAST_PATH_FEATURE_STATS          0x00000004U
+#ifndef USRSCTP_SENDER_FAST_PATH_STATS_DEFINED
+#define USRSCTP_SENDER_FAST_PATH_STATS_DEFINED
+struct usrsctp_sender_fast_path_stats {
+	uint32_t version;
+	uint32_t features;
+	uint64_t output_direct_packets;
+	uint64_t output_direct_bytes;
+	uint64_t output_scratch_packets;
+	uint64_t output_scratch_bytes;
+	uint64_t output_heap_packets;
+	uint64_t output_heap_bytes;
+	uint64_t input_borrowed_sack_packets;
+	uint64_t input_borrowed_sack_bytes;
+	uint64_t input_copied_packets;
+	uint64_t input_copied_bytes;
+	uint64_t deferred_send_calls;
+	uint64_t flush_calls;
+};
+#endif
+
+void
+usrsctp_get_sender_fast_path_stats(struct usrsctp_sender_fast_path_stats *stats);
+
+/* Call only while traffic is stopped. */
+void
+usrsctp_reset_sender_fast_path_stats(void);
 
 int
 usrsctp_set_non_blocking(struct socket *, int);

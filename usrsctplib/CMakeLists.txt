@@ -106,6 +106,7 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 list(APPEND usrsctp_root_headers
 	user_atomic.h
 	user_environment.h
+	user_fast_path.h
 	user_inpcb.h
 	user_ip_icmp.h
 	user_ip6_var.h
@@ -177,12 +178,27 @@ list(APPEND usrsctp_sources
 	netinet/sctputil.c
 	netinet6/sctp6_usrreq.c
 	user_environment.c
+	user_fast_path.c
 	user_mbuf.c
 	user_recv_thread.c
 	user_socket.c
 )
 
 add_library(usrsctp ${usrsctp_sources} ${usrsctp_headers})
+
+if(sctp_af_conn_output_scratch)
+	target_compile_definitions(usrsctp PRIVATE
+		SCTP_AF_CONN_OUTPUT_SCRATCH=1
+		SCTP_AF_CONN_OUTPUT_SCRATCH_SIZE=${sctp_af_conn_output_scratch_size})
+endif()
+
+if(sctp_borrow_sack_input)
+	target_compile_definitions(usrsctp PRIVATE SCTP_BORROW_SACK_INPUT=1)
+endif()
+
+if(sctp_fast_path_stats)
+	target_compile_definitions(usrsctp PRIVATE SCTP_FAST_PATH_STATS=1)
+endif()
 
 target_include_directories(usrsctp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
