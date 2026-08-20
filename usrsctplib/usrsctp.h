@@ -1032,8 +1032,6 @@ usrsctp_conninput(void *, const void *, size_t, uint8_t);
 struct usrsctp_sender_fast_path_stats {
 	uint32_t version;
 	uint32_t features;
-	uint64_t output_direct_packets;
-	uint64_t output_direct_bytes;
 	uint64_t output_scratch_packets;
 	uint64_t output_scratch_bytes;
 	uint64_t output_heap_packets;

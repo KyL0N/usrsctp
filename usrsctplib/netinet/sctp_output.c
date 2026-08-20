@@ -51,7 +51,8 @@
 #include <netinet/sctp_bsd_addr.h>
 #include <netinet/sctp_input.h>
 #include <netinet/sctp_crc32.h>
-#if defined(__Userspace__)
+#if defined(__Userspace__) && \
+    (defined(SCTP_AF_CONN_OUTPUT_SCRATCH) || defined(SCTP_FAST_PATH_STATS))
 #include <user_fast_path.h>
 #endif
 #if defined(__FreeBSD__) && !defined(__Userspace__)
@@ -5041,10 +5042,27 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 		if (ecn_ok) {
 			tos_value |= sctp_get_ect(stcb);
 		}
+#if defined(SCTP_AF_CONN_OUTPUT_SCRATCH) || defined(SCTP_FAST_PATH_STATS)
 		ret = sctp_userspace_conn_output_mbuf(m, (size_t)packet_length,
 		                                       SCTP_BASE_VAR(conn_output),
 		                                       sconn->sconn_addr, tos_value,
 		                                       nofragment_flag);
+#else
+		{
+			char *buffer;
+
+			/* Preserve the upstream path when no output experiment is enabled. */
+			if ((buffer = malloc(packet_length)) != NULL) {
+				m_copydata(m, 0, packet_length, buffer);
+				ret = SCTP_BASE_VAR(conn_output)(sconn->sconn_addr, buffer,
+				                                 packet_length, tos_value,
+				                                 nofragment_flag);
+				free(buffer);
+			} else {
+				ret = ENOMEM;
+			}
+		}
+#endif
 		sctp_m_freem(m);
 		return (ret);
 	}
@@ -12081,9 +12099,24 @@ sctp_send_resp_msg(struct sockaddr *src, struct sockaddr *dst,
 			sctp_packet_log(mout);
 		}
 #endif
+#if defined(SCTP_AF_CONN_OUTPUT_SCRATCH) || defined(SCTP_FAST_PATH_STATS)
 		ret = sctp_userspace_conn_output_mbuf(o_pak, (size_t)len,
 		                                       SCTP_BASE_VAR(conn_output),
 		                                       sconn->sconn_addr, 0, 0);
+#else
+		{
+			char *buffer;
+
+			if ((buffer = malloc(len)) != NULL) {
+				m_copydata(o_pak, 0, len, buffer);
+				ret = SCTP_BASE_VAR(conn_output)(sconn->sconn_addr, buffer,
+				                                 len, 0, 0);
+				free(buffer);
+			} else {
+				ret = ENOMEM;
+			}
+		}
+#endif
 		sctp_m_freem(o_pak);
 		break;
 	}

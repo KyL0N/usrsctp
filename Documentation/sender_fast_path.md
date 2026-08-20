@@ -2,9 +2,10 @@
 
 This fork carries a small, benchmarkable fast path for the libkvswebrtc
 DataChannel sender. The target is one AF_CONN SCTP association carrying several
-DataChannels over DTLS. The safe single-mbuf output path is always enabled;
-the more speculative scratch and borrowed-input paths are opt-in. None of the
-paths changes SCTP, DCEP, DTLS, or browser-visible DataChannel semantics.
+DataChannels over DTLS. The scratch and borrowed-input paths are opt-in. A
+single-mbuf direct-output experiment was removed after target diagnostics
+showed zero hits in both product workloads. None of the retained paths changes
+SCTP, DCEP, DTLS, or browser-visible DataChannel semantics.
 
 ## Why this is not a general "zero-copy SCTP" patch
 
@@ -34,11 +35,10 @@ packet count and DTLS AES-GCM dominate.
 
 ### AF_CONN output scratch
 
-`sctp_userspace_conn_output_mbuf()` chooses one of three paths:
+When enabled, `sctp_userspace_conn_output_mbuf()` chooses one of two paths:
 
-1. pass a single contiguous mbuf directly to the synchronous callback;
-2. flatten a short chain into a 2 KiB per-thread scratch slot;
-3. use the original heap fallback for an oversized packet or same-thread
+1. flatten a short chain into a 2 KiB per-thread scratch slot;
+2. use the original heap fallback for an oversized packet or same-thread
    callback re-entry.
 
 The scratch slot is a deliberately one-element pool. AF_CONN output callbacks
@@ -80,15 +80,14 @@ The CMake controls are:
 
 | Option | Default | Purpose |
 |---|---:|---|
-| direct single-mbuf output | always on | pass caller-owned synchronous output straight to the AF_CONN callback |
 | `sctp_af_conn_output_scratch` | OFF | flatten short multi-mbuf output in one 2 KiB TLS slot |
 | `sctp_af_conn_output_scratch_size` | 2048 | bounded per-calling-thread storage |
 | `sctp_borrow_sack_input` | OFF | read-only pure-SACK input wrapper |
 | `sctp_fast_path_stats` | OFF | atomic per-packet path counters |
 
 Leave statistics off in CPU qualification runs. With them enabled,
-`usrsctp_get_sender_fast_path_stats()` reports direct, scratch, heap, borrowed,
-and copied packet and byte counts. The `features` bitmap states which paths
+`usrsctp_get_sender_fast_path_stats()` reports scratch, heap, borrowed, and
+copied packet and byte counts. The `features` bitmap states which paths
 were compiled in even when counters are disabled. Counters are process-wide;
 reset them only while traffic is stopped.
 
@@ -96,7 +95,7 @@ reset them only while traffic is stopped.
 
 | Candidate | Decision | Reason and promotion condition |
 |---|---|---|
-| Direct single-mbuf AF_CONN output | promoted | synchronous callback lifetime makes this a real zero-copy boundary; tiny implementation and +2.59% CPU/MB in 4 x 10, neutral elsewhere |
+| Direct single-mbuf AF_CONN output | removed after hit-rate test | safe lifetime, but 0/115,206 hits in 4 x 10 and 0/90,017 in 25 x 1 because real SCTP output is an mbuf chain; the apparent M0 gain was run noise |
 | One TLS AF_CONN packet scratch slot | experimental, default OFF | no shared lock and bounded heap fallback, but target results were mixed and below the promotion gate |
 | General global mbuf/cluster pool | rejected now | allocator ceiling is low and a global free-list adds contention; reconsider only if target perf shows allocator self cost above 3-5% |
 | Per-association mbuf slab | investigate only with evidence | may improve locality, but producer/SACK/timer threads can free on different threads and association teardown becomes more complex |
@@ -118,7 +117,7 @@ versus B0.
 | Stage | Change | 4 x 10 CPU ms/MB | 25 x 1 CPU ms/MB | weak CPU ms/MB | weak goodput Mbit/s |
 |---|---|---:|---:|---:|---:|
 | B0 | previous fork | 138.764 | 205.688 | 175.712 | 23.411 |
-| M0 | direct output only | 135.169 (+2.59%) | 206.073 (-0.19%) | 175.199 (+0.29%) | 24.100 |
+| M0 | direct-output experiment (zero product hits) | 135.169 (+2.59%) | 206.073 (-0.19%) | 175.199 (+0.29%) | 24.100 |
 | M1 | M0 + TLS scratch | 137.160 (+1.16%) | 203.195 (+1.21%) | 175.518 (+0.11%) | 24.078 |
 | M2 | M1 + borrowed SACK | 136.568 (+1.58%) | 198.958 (+3.27%) | 178.345 (-1.50%) | 23.156 |
 | M3 | M2 + deferred sends | 134.936 (+2.76%) | 246.181 (-19.69%) | 179.333 (-2.06%) | 23.683 |
@@ -130,12 +129,25 @@ frames at shutdown. The weak case intentionally offered 40 Mbit/s into a
 active incomplete frames at shutdown. Historical incomplete-frame expirations
 under overload/loss are expected and were not misreported as corruption.
 
+A separate stats-enabled run established path coverage without mixing atomic
+counter overhead into the CPU results:
+
+| Case | output scratch | output direct | input borrowed SACK | input copied |
+|---|---:|---:|---:|---:|
+| 4 x 10 | 115,206 (100%) | 0 | 57,601 (99.988%) | 7 |
+| 25 x 1 | 90,017 (100%) | 0 | 45,000 (99.960%) | 18 |
+
+All output packets in these cases were below the 2 KiB slot size, with no heap
+fallback or re-entry. This proves that the bounded scratch mechanism removes a
+large number of allocator calls, but the CPU matrix also proves that allocator
+work is only a low-single-digit part of total sender cost.
+
 A path is promoted only when its clean median improves sender CPU/MB by at
 least 3%, confidence intervals do not overlap excessive run noise, all clean
 rate/integrity gates pass, and weak-path delivery, fairness, recovery, and
 memory do not regress materially. A sub-3% result can be retained only when it
 removes an identified pathological allocation without raising complexity at
-runtime. M0 meets the narrow low-complexity exception; M1 and M2 remain explicit
+runtime. M0 had no product hits and was deleted; M1 and M2 remain explicit
 diagnostic options; M3 failed and was deleted.
 
 ## Expected ceiling

@@ -53,7 +53,7 @@ make_mbuf(const unsigned char *data, size_t length, int packet_header)
 int
 main(void)
 {
-	static const unsigned char direct_data[] = "one contiguous mbuf";
+	static const unsigned char contiguous_data[] = "one contiguous mbuf";
 	static const unsigned char chained_data[] = "two mbufs are flattened";
 	struct usrsctp_sender_fast_path_stats stats;
 	struct mbuf *head, *tail;
@@ -62,17 +62,17 @@ main(void)
 	mbuf_initialize(NULL);
 	usrsctp_reset_sender_fast_path_stats();
 
-	head = make_mbuf(direct_data, sizeof(direct_data), 1);
+	head = make_mbuf(contiguous_data, sizeof(contiguous_data), 1);
 	if (head == NULL) {
 		return (EXIT_FAILURE);
 	}
-	expected_data = direct_data;
-	expected_length = sizeof(direct_data);
+	expected_data = contiguous_data;
+	expected_length = sizeof(contiguous_data);
 	result = sctp_userspace_conn_output_mbuf(head, expected_length,
 	                                         verify_output, NULL, 0, 0);
 	m_freem(head);
 	if (result != 0) {
-		fprintf(stderr, "Direct output verification failed: %d\n", result);
+		fprintf(stderr, "Contiguous output verification failed: %d\n", result);
 		return (EXIT_FAILURE);
 	}
 
@@ -97,13 +97,8 @@ main(void)
 
 	usrsctp_get_sender_fast_path_stats(&stats);
 	if ((stats.features & USRSCTP_SENDER_FAST_PATH_FEATURE_STATS) != 0) {
-		if (stats.output_direct_packets != 1) {
-			fprintf(stderr, "Expected one direct output, got %llu\n",
-			        (unsigned long long)stats.output_direct_packets);
-			return (EXIT_FAILURE);
-		}
 		if ((stats.features & USRSCTP_SENDER_FAST_PATH_FEATURE_OUTPUT_SCRATCH) != 0) {
-			if ((stats.output_scratch_packets != 1) ||
+			if ((stats.output_scratch_packets != 2) ||
 			    (stats.output_heap_packets != 0)) {
 				fprintf(stderr,
 				        "Expected scratch flattening, got scratch=%llu heap=%llu\n",
@@ -112,7 +107,7 @@ main(void)
 				return (EXIT_FAILURE);
 			}
 		} else if ((stats.output_scratch_packets != 0) ||
-		           (stats.output_heap_packets != 1)) {
+		           (stats.output_heap_packets != 2)) {
 			fprintf(stderr,
 			        "Expected heap flattening, got scratch=%llu heap=%llu\n",
 			        (unsigned long long)stats.output_scratch_packets,
@@ -120,9 +115,8 @@ main(void)
 			return (EXIT_FAILURE);
 		}
 	}
-	printf("Output fast path: features=0x%08x direct=%llu scratch=%llu heap=%llu\n",
+	printf("Output fast path: features=0x%08x scratch=%llu heap=%llu\n",
 	       stats.features,
-	       (unsigned long long)stats.output_direct_packets,
 	       (unsigned long long)stats.output_scratch_packets,
 	       (unsigned long long)stats.output_heap_packets);
 	return (EXIT_SUCCESS);

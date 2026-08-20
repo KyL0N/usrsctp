@@ -19,8 +19,6 @@
 struct usrsctp_sender_fast_path_stats {
 	uint32_t version;
 	uint32_t features;
-	uint64_t output_direct_packets;
-	uint64_t output_direct_bytes;
 	uint64_t output_scratch_packets;
 	uint64_t output_scratch_bytes;
 	uint64_t output_heap_packets;
@@ -40,9 +38,8 @@ int sctp_userspace_conn_output_mbuf(struct mbuf *m, size_t length,
                                    sctp_conn_output_t output, void *addr,
                                    uint8_t tos, uint8_t set_df);
 
-#define SCTP_FAST_PATH_OUTPUT_DIRECT  0
-#define SCTP_FAST_PATH_OUTPUT_SCRATCH 1
-#define SCTP_FAST_PATH_OUTPUT_HEAP    2
+#define SCTP_FAST_PATH_OUTPUT_SCRATCH 0
+#define SCTP_FAST_PATH_OUTPUT_HEAP    1
 
 #if defined(SCTP_FAST_PATH_STATS)
 void sctp_fast_path_record_output(unsigned int path, size_t length);

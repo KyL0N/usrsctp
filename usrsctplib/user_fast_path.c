@@ -52,10 +52,6 @@ void
 sctp_fast_path_record_output(unsigned int path, size_t length)
 {
 	switch (path) {
-	case SCTP_FAST_PATH_OUTPUT_DIRECT:
-		SCTP_STATS_ADD(output_direct_packets, 1);
-		SCTP_STATS_ADD(output_direct_bytes, length);
-		break;
 	case SCTP_FAST_PATH_OUTPUT_SCRATCH:
 		SCTP_STATS_ADD(output_scratch_packets, 1);
 		SCTP_STATS_ADD(output_scratch_bytes, length);
@@ -96,11 +92,6 @@ sctp_userspace_conn_output_mbuf(struct mbuf *m, size_t length,
 	if (length > INT_MAX) {
 		return (EINVAL);
 	}
-	if ((m->m_next == NULL) && ((size_t)m->m_len == length)) {
-		sctp_fast_path_record_output(SCTP_FAST_PATH_OUTPUT_DIRECT, length);
-		return (output(addr, m->m_data, length, tos, set_df));
-	}
-
 	heap_buffer = 0;
 #if defined(SCTP_AF_CONN_OUTPUT_SCRATCH)
 	if (!output_scratch.in_use &&
@@ -148,8 +139,6 @@ usrsctp_get_sender_fast_path_stats(struct usrsctp_sender_fast_path_stats *stats)
 #endif
 #if defined(SCTP_FAST_PATH_STATS)
 	stats->features |= USRSCTP_SENDER_FAST_PATH_FEATURE_STATS;
-	stats->output_direct_packets = SCTP_STATS_LOAD(output_direct_packets);
-	stats->output_direct_bytes = SCTP_STATS_LOAD(output_direct_bytes);
 	stats->output_scratch_packets = SCTP_STATS_LOAD(output_scratch_packets);
 	stats->output_scratch_bytes = SCTP_STATS_LOAD(output_scratch_bytes);
 	stats->output_heap_packets = SCTP_STATS_LOAD(output_heap_packets);
@@ -165,8 +154,6 @@ void
 usrsctp_reset_sender_fast_path_stats(void)
 {
 #if defined(SCTP_FAST_PATH_STATS)
-	SCTP_STATS_CLEAR(output_direct_packets);
-	SCTP_STATS_CLEAR(output_direct_bytes);
 	SCTP_STATS_CLEAR(output_scratch_packets);
 	SCTP_STATS_CLEAR(output_scratch_bytes);
 	SCTP_STATS_CLEAR(output_heap_packets);
