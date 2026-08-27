@@ -7078,6 +7078,8 @@ sctp_msg_append(struct sctp_tcb *stcb,
 	}
 	strm = &stcb->asoc.strmout[srcv->sinfo_stream];
 	sctp_snd_sb_alloc(stcb, sp->length);
+	sctp_media_sender_account_submitted(&stcb->asoc, sp->context,
+	                                      sp->length, true);
 	atomic_add_int(&stcb->asoc.stream_queue_cnt, 1);
 	TAILQ_INSERT_TAIL(&strm->outqueue, sp, next);
 	stcb->asoc.ss_functions.sctp_ss_add_to_stream(stcb, &stcb->asoc, strm, sp);
@@ -8126,6 +8128,7 @@ one_more_time:
 	}
 	sctp_snd_sb_alloc(stcb, SCTP_DATA_CHUNK_OVERHEAD(stcb));
 	chk->book_size = chk->send_size = (uint16_t)(to_move + SCTP_DATA_CHUNK_OVERHEAD(stcb));
+	chk->media_payload_size = (uint16_t)to_move;
 	chk->book_size_scale = 0;
 	chk->sent = SCTP_DATAGRAM_UNSENT;
 
@@ -10516,6 +10519,7 @@ sctp_chunk_retransmission(struct sctp_inpcb *inp,
 			}
 			for (i = 0; i < bundle_at; i++) {
 				SCTP_STAT_INCR(sctps_sendretransdata);
+				sctp_media_sender_account_retransmit(asoc, data_list[i]);
 				data_list[i]->sent = SCTP_DATAGRAM_SENT;
 				/*
 				 * When we have a revoked data, and we
@@ -14325,6 +14329,8 @@ skip_preblock:
 				sp->sender_all_done = 0;
 			}
 			sctp_snd_sb_alloc(stcb, sp->length);
+			sctp_media_sender_account_submitted(asoc, sp->context,
+			                                      sp->length, true);
 			atomic_add_int(&asoc->stream_queue_cnt, 1);
 			if (sinfo_flags & SCTP_UNORDERED) {
 				SCTP_STAT_INCR(sctps_sends_with_unord);
@@ -14436,6 +14442,8 @@ skip_preblock:
 				}
 				sp->tail_mbuf = new_tail;
 				sctp_snd_sb_alloc(stcb, sndout);
+				sctp_media_sender_account_submitted(asoc, sp->context,
+				                                      sndout, false);
 				atomic_add_int(&sp->length, sndout);
 				if (sinfo_flags & SCTP_SACK_IMMEDIATELY) {
 					sp->sinfo_flags |= SCTP_SACK_IMMEDIATELY;

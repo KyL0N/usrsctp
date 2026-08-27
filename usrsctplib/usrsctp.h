@@ -581,6 +581,7 @@ struct sctp_event_subscribe {
 #define SCTP_TIMEOUTS                   0x00000106
 #define SCTP_PR_STREAM_STATUS           0x00000107
 #define SCTP_PR_ASSOC_STATUS            0x00000108
+#define SCTP_MEDIA_SENDER_STATS         0x00000109
 
 /*
  * write-only options
@@ -593,6 +594,39 @@ struct sctp_event_subscribe {
 #define SCTP_RESET_STREAMS              0x00000901 /* struct sctp_reset_streams */
 #define SCTP_RESET_ASSOC                0x00000902 /* sctp_assoc_t */
 #define SCTP_ADD_STREAMS                0x00000903 /* struct sctp_add_streams */
+#define SCTP_CANCEL_MESSAGES            0x00001207
+
+#define USRSCTP_MEDIA_SENDER_API_VERSION 1
+
+/*
+ * Sender-side media accounting is opt-in. Only messages submitted with a
+ * non-zero snd_context are included, so legacy SCTP users and WebRTC DCEP
+ * traffic retain their existing behaviour and do not affect delivery-rate
+ * estimates.
+ */
+struct sctp_media_sender_stats {
+	uint32_t version;
+	sctp_assoc_t assoc_id;
+	uint64_t submitted_payload_bytes;
+	uint64_t acknowledged_payload_bytes;
+	uint64_t retransmitted_payload_bytes;
+	uint64_t abandoned_payload_bytes;
+	uint64_t canceled_payload_bytes;
+	uint64_t queued_payload_bytes;
+	uint64_t submitted_messages;
+	uint64_t canceled_messages;
+	uint64_t cancel_requests;
+};
+
+/* Cancel every tracked message on sid whose context is serially less than or
+ * equal to context. The request is local only; normal PR-SCTP FORWARD-TSN is
+ * used on the wire and therefore remains interoperable with browsers. */
+struct sctp_cancel_messages {
+	sctp_assoc_t assoc_id;
+	uint32_t context;
+	uint16_t sid;
+	uint16_t reserved;
+};
 
 struct sctp_initmsg {
 	uint16_t sinit_num_ostreams;

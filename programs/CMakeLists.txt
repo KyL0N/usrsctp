@@ -103,6 +103,7 @@ list(APPEND check_programs
 	test_libmgmt.c
 	test_crc32c.c
 	test_input_fast_path.c
+	test_media_sender_api.c
 	test_output_fast_path.c
 	test_sender_fast_path.c
 	test_timer.c
@@ -138,10 +139,13 @@ target_compile_definitions(test_input_fast_path PRIVATE
 	__Userspace__ SCTP_SIMPLE_ALLOCATOR SCTP_PROCESS_LEVEL_LOCKS)
 target_compile_definitions(test_output_fast_path PRIVATE
 	__Userspace__ SCTP_SIMPLE_ALLOCATOR SCTP_PROCESS_LEVEL_LOCKS)
+target_compile_definitions(test_media_sender_api PRIVATE
+	__Userspace__ SCTP_SIMPLE_ALLOCATOR SCTP_PROCESS_LEVEL_LOCKS)
 
 if(BUILD_TESTING)
 	add_test(NAME crc32c COMMAND test_crc32c)
 	add_test(NAME input_fast_path COMMAND test_input_fast_path)
+	add_test(NAME media_sender_api COMMAND test_media_sender_api)
 	add_test(NAME output_fast_path COMMAND test_output_fast_path)
 	add_test(NAME sender_fast_path COMMAND test_sender_fast_path)
 endif()

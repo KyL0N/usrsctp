@@ -5560,6 +5560,179 @@ sctp_free_bufspace(struct sctp_tcb *stcb, struct sctp_association *asoc,
 	}
 }
 
+void
+sctp_media_sender_account_submitted(struct sctp_association *asoc,
+                                    uint32_t context, uint32_t bytes,
+                                    bool new_message)
+{
+	if ((asoc == NULL) || (context == 0)) {
+		return;
+	}
+	asoc->media_submitted_payload_bytes += bytes;
+	if (new_message) {
+		asoc->media_submitted_messages++;
+	}
+}
+
+void
+sctp_media_sender_account_ack(struct sctp_association *asoc,
+                              struct sctp_tmit_chunk *chunk)
+{
+	if ((asoc == NULL) || (chunk == NULL) ||
+	    (chunk->rec.data.context == 0) || chunk->media_acked ||
+	    chunk->media_abandoned) {
+		return;
+	}
+	asoc->media_acked_payload_bytes += chunk->media_payload_size;
+	chunk->media_acked = 1;
+}
+
+void
+sctp_media_sender_account_retransmit(struct sctp_association *asoc,
+                                     struct sctp_tmit_chunk *chunk)
+{
+	if ((asoc == NULL) || (chunk == NULL) ||
+	    (chunk->rec.data.context == 0)) {
+		return;
+	}
+	asoc->media_retransmitted_payload_bytes += chunk->media_payload_size;
+}
+
+void
+sctp_media_sender_account_abandon_chunk(struct sctp_association *asoc,
+                                        struct sctp_tmit_chunk *chunk)
+{
+	if ((asoc == NULL) || (chunk == NULL) ||
+	    (chunk->rec.data.context == 0) || chunk->media_abandoned) {
+		return;
+	}
+	/* A gap-ACKed chunk has already contributed to delivered bytes. Avoid
+	 * subtracting it twice if the receiver later reneges and PR-SCTP skips it. */
+	if (!chunk->media_acked) {
+		asoc->media_abandoned_payload_bytes += chunk->media_payload_size;
+		if (asoc->media_cancel_active) {
+			asoc->media_canceled_payload_bytes += chunk->media_payload_size;
+		}
+	}
+	chunk->media_abandoned = 1;
+}
+
+void
+sctp_media_sender_account_abandon_pending(struct sctp_association *asoc,
+                                          struct sctp_stream_queue_pending *sp)
+{
+	if ((asoc == NULL) || (sp == NULL) || (sp->context == 0) ||
+	    (sp->length == 0)) {
+		return;
+	}
+	asoc->media_abandoned_payload_bytes += sp->length;
+	if (asoc->media_cancel_active) {
+		asoc->media_canceled_payload_bytes += sp->length;
+	}
+}
+
+static bool
+sctp_media_context_at_or_before(uint32_t context, uint32_t cutoff)
+{
+	return ((context != 0) && ((int32_t)(context - cutoff) <= 0));
+}
+
+uint32_t
+sctp_cancel_media_messages(struct sctp_tcb *stcb, uint16_t sid,
+                           uint32_t cutoff, int so_locked)
+{
+	struct sctp_association *asoc;
+	struct sctp_stream_out *strq;
+	struct sctp_stream_queue_pending *sp, *nsp;
+	struct sctp_tmit_chunk *chunk;
+	uint32_t canceled = 0;
+
+	if ((stcb == NULL) || (cutoff == 0)) {
+		return (0);
+	}
+	SCTP_TCB_LOCK_ASSERT(stcb);
+	asoc = &stcb->asoc;
+	if ((sid >= asoc->streamoutcnt) || !asoc->prsctp_supported) {
+		return (0);
+	}
+	asoc->media_cancel_requests++;
+	asoc->media_cancel_active = 1;
+
+	/* Release one complete message at a time. The existing PR-SCTP helper
+	 * preserves TSN/MID rules and emits the standard send-failed event. */
+	for (;;) {
+		chunk = NULL;
+		TAILQ_FOREACH(chunk, &asoc->sent_queue, sctp_next) {
+			if ((chunk->rec.data.sid == sid) &&
+			    sctp_media_context_at_or_before(chunk->rec.data.context, cutoff) &&
+			    PR_SCTP_ENABLED(chunk->flags) && (chunk->data != NULL)) {
+				break;
+			}
+		}
+		if (chunk != NULL) {
+			(void)sctp_release_pr_sctp_chunk(stcb, chunk, 1, so_locked);
+			canceled++;
+			continue;
+		}
+		TAILQ_FOREACH(chunk, &asoc->send_queue, sctp_next) {
+			if ((chunk->rec.data.sid == sid) &&
+			    sctp_media_context_at_or_before(chunk->rec.data.context, cutoff) &&
+			    PR_SCTP_ENABLED(chunk->flags) && (chunk->data != NULL)) {
+				break;
+			}
+		}
+		if (chunk == NULL) {
+			break;
+		}
+		(void)sctp_release_pr_sctp_chunk(stcb, chunk, 0, so_locked);
+		canceled++;
+	}
+
+	/* Messages not yet chunkified do not need a FORWARD-TSN. Remove them
+	 * immediately from the stream scheduler and return their socket space. */
+	strq = &asoc->strmout[sid];
+	TAILQ_FOREACH_SAFE(sp, &strq->outqueue, next, nsp) {
+		if (sp->some_taken || !sp->msg_is_complete ||
+		    !sctp_media_context_at_or_before(sp->context, cutoff) ||
+		    !PR_SCTP_ENABLED(sp->act_flags)) {
+			continue;
+		}
+		atomic_subtract_int(&asoc->stream_queue_cnt, 1);
+		TAILQ_REMOVE(&strq->outqueue, sp, next);
+		asoc->ss_functions.sctp_ss_remove_from_stream(stcb, asoc, strq, sp);
+		asoc->abandoned_unsent[0]++;
+		asoc->abandoned_unsent[PR_SCTP_POLICY(sp->act_flags)]++;
+		strq->abandoned_unsent[0]++;
+#if defined(SCTP_DETAILED_STR_STATS)
+		strq->abandoned_unsent[PR_SCTP_POLICY(sp->act_flags)]++;
+#endif
+		sctp_media_sender_account_abandon_pending(asoc, sp);
+		sctp_free_spbufspace(stcb, asoc, sp);
+		if (sp->data != NULL) {
+			sctp_ulp_notify(SCTP_NOTIFY_SPECIAL_SP_FAIL, stcb, 0, sp,
+			                so_locked);
+			if (sp->data != NULL) {
+				sctp_m_freem(sp->data);
+				sp->data = NULL;
+				sp->tail_mbuf = NULL;
+				sp->length = 0;
+			}
+		}
+		if (sp->net != NULL) {
+			sctp_free_remote_addr(sp->net);
+			sp->net = NULL;
+		}
+		sctp_free_a_strmoq(stcb, sp, so_locked);
+		canceled++;
+	}
+	asoc->media_cancel_active = 0;
+	asoc->media_canceled_messages += canceled;
+	if (canceled != 0) {
+		sctp_sowwakeup(stcb->sctp_ep, stcb->sctp_socket);
+	}
+	return (canceled);
+}
+
 int
 sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
                            uint8_t sent, int so_locked)
@@ -5567,6 +5740,7 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 	struct sctp_stream_out *strq;
 	struct sctp_tmit_chunk *chk = NULL, *tp2;
 	struct sctp_stream_queue_pending *sp;
+	uint32_t context;
 	uint32_t mid;
 	uint16_t sid;
 	uint8_t foundeom = 0;
@@ -5585,6 +5759,7 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 
 	sid = tp1->rec.data.sid;
 	mid = tp1->rec.data.mid;
+	context = tp1->rec.data.context;
 	if (sent || ((tp1->rec.data.rcv_flags & SCTP_DATA_FIRST_FRAG) == 0)) {
 		stcb->asoc.abandoned_sent[0]++;
 		stcb->asoc.abandoned_sent[PR_SCTP_POLICY(tp1->flags)]++;
@@ -5601,8 +5776,17 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 #endif
 	}
 	do {
+		/* I-DATA permits fragments from other streams/messages between two
+		 * fragments of this message. Leave those chunks untouched. */
+		if ((tp1->rec.data.sid != sid) ||
+		    !SCTP_MID_EQ(stcb->asoc.idata_supported,
+		                 tp1->rec.data.mid, mid)) {
+			tp1 = TAILQ_NEXT(tp1, sctp_next);
+			continue;
+		}
 		ret_sz += tp1->book_size;
 		if (tp1->data != NULL) {
+			sctp_media_sender_account_abandon_chunk(&stcb->asoc, tp1);
 			if (tp1->sent < SCTP_DATAGRAM_RESEND) {
 				sctp_flight_size_decrease(tp1);
 				sctp_total_flight_decrease(stcb, tp1);
@@ -5649,9 +5833,12 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 		 * sent queue.
 		 */
 		TAILQ_FOREACH_SAFE(tp1, &stcb->asoc.send_queue, sctp_next, tp2) {
+			struct sctp_tmit_chunk *at, *before;
+
 			if ((tp1->rec.data.sid != sid) ||
-			    (!SCTP_MID_EQ(stcb->asoc.idata_supported, tp1->rec.data.mid, mid))) {
-				break;
+			    !SCTP_MID_EQ(stcb->asoc.idata_supported,
+			                 tp1->rec.data.mid, mid)) {
+				continue;
 			}
 			/* save to chk in case we have some on stream out
 			 * queue. If so and we have an un-transmitted one
@@ -5659,6 +5846,7 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 			 */
 			chk = tp1;
 			ret_sz += tp1->book_size;
+			sctp_media_sender_account_abandon_chunk(&stcb->asoc, tp1);
 			sctp_free_bufspace(stcb, &stcb->asoc, tp1, 1);
 			if (sent) {
 				sctp_ulp_notify(SCTP_NOTIFY_SENT_DG_FAIL, stcb, 0, tp1, so_locked);
@@ -5677,11 +5865,27 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 			do_wakeup_routine = 1;
 			tp1->sent = SCTP_FORWARD_TSN_SKIP;
 			TAILQ_REMOVE(&stcb->asoc.send_queue, tp1, sctp_next);
-			/* on to the sent queue so we can wait for it to be passed by. */
-			TAILQ_INSERT_TAIL(&stcb->asoc.sent_queue, tp1,
-					  sctp_next);
+			/* Keep sent_queue TSN ordered even when I-DATA placed unrelated
+			 * lower TSNs between this message's fragments in send_queue. */
+			before = NULL;
+			TAILQ_FOREACH(at, &stcb->asoc.sent_queue, sctp_next) {
+				if (SCTP_TSN_GT(at->rec.data.tsn,
+				                tp1->rec.data.tsn)) {
+					before = at;
+					break;
+				}
+			}
+			if (before != NULL) {
+				TAILQ_INSERT_BEFORE(before, tp1, sctp_next);
+			} else {
+				TAILQ_INSERT_TAIL(&stcb->asoc.sent_queue, tp1,
+				                  sctp_next);
+			}
 			stcb->asoc.send_queue_cnt--;
 			stcb->asoc.sent_queue_cnt++;
+			if (foundeom != 0) {
+				break;
+			}
 		}
 	}
 	if (foundeom == 0) {
@@ -5691,7 +5895,8 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 		 */
 		strq = &stcb->asoc.strmout[sid];
 		sp = TAILQ_FIRST(&strq->outqueue);
-		if (sp != NULL) {
+		if ((sp != NULL) && sp->some_taken &&
+		    (sp->context == context)) {
 			sp->discard_rest = 1;
 			/*
 			 * We may need to put a chunk on the
@@ -5763,6 +5968,7 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 				 * allow sender to "add more" while we
 				 * will throw away :-)
 				 */
+				sctp_media_sender_account_abandon_pending(&stcb->asoc, sp);
 				sctp_free_spbufspace(stcb, &stcb->asoc, sp);
 				ret_sz += sp->length;
 				do_wakeup_routine = 1;
@@ -8725,4 +8931,3 @@ sctp_add_substate(struct sctp_tcb *stcb, int substate)
 	}
 #endif
 }
-

@@ -149,6 +149,7 @@ struct sctp_paramhdr {
 #define SCTP_TIMEOUTS                   0x00000106
 #define SCTP_PR_STREAM_STATUS           0x00000107
 #define SCTP_PR_ASSOC_STATUS            0x00000108
+#define SCTP_MEDIA_SENDER_STATS         0x00000109
 
 /*
  * user socket options: BSD implementation specific
@@ -202,6 +203,30 @@ struct sctp_paramhdr {
 #define SCTP_CC_OPTION			0x00001205 /* Options for CC modules */
 /* For I-DATA */
 #define SCTP_INTERLEAVING_SUPPORTED	0x00001206
+#define SCTP_CANCEL_MESSAGES            0x00001207
+
+#define USRSCTP_MEDIA_SENDER_API_VERSION 1
+
+struct sctp_media_sender_stats {
+	uint32_t version;
+	uint32_t assoc_id;
+	uint64_t submitted_payload_bytes;
+	uint64_t acknowledged_payload_bytes;
+	uint64_t retransmitted_payload_bytes;
+	uint64_t abandoned_payload_bytes;
+	uint64_t canceled_payload_bytes;
+	uint64_t queued_payload_bytes;
+	uint64_t submitted_messages;
+	uint64_t canceled_messages;
+	uint64_t cancel_requests;
+};
+
+struct sctp_cancel_messages {
+	uint32_t assoc_id;
+	uint32_t context;
+	uint16_t sid;
+	uint16_t reserved;
+};
 
 /* read only */
 #define SCTP_GET_SNDBUF_USE		0x00001101

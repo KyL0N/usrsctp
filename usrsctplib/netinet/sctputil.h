@@ -251,6 +251,18 @@ void sctp_print_address(struct sockaddr *);
 int
 sctp_release_pr_sctp_chunk(struct sctp_tcb *, struct sctp_tmit_chunk *,
     uint8_t, int);
+void sctp_media_sender_account_submitted(struct sctp_association *, uint32_t,
+    uint32_t, bool);
+void sctp_media_sender_account_ack(struct sctp_association *,
+    struct sctp_tmit_chunk *);
+void sctp_media_sender_account_retransmit(struct sctp_association *,
+    struct sctp_tmit_chunk *);
+void sctp_media_sender_account_abandon_chunk(struct sctp_association *,
+    struct sctp_tmit_chunk *);
+void sctp_media_sender_account_abandon_pending(struct sctp_association *,
+    struct sctp_stream_queue_pending *);
+uint32_t sctp_cancel_media_messages(struct sctp_tcb *, uint16_t, uint32_t,
+    int);
 
 struct mbuf *sctp_generate_cause(uint16_t, char *);
 struct mbuf *sctp_generate_no_user_data_cause(uint32_t);

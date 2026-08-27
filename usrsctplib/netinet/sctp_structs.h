@@ -501,6 +501,7 @@ struct sctp_tmit_chunk {
 	uint16_t flags;		/* flags, such as FRAGMENT_OK */
 	uint16_t send_size;
 	uint16_t book_size;
+	uint16_t media_payload_size;
 	uint16_t mbcnt;
 	uint16_t auth_keyid;
 	uint8_t holds_key_ref;	/* flag if auth keyid refcount is held */
@@ -510,6 +511,8 @@ struct sctp_tmit_chunk {
 	uint8_t no_fr_allowed;
 	uint8_t copy_by_ref;
 	uint8_t window_probe;
+	uint8_t media_acked;
+	uint8_t media_abandoned;
 };
 
 struct sctp_queued_to_read {	/* sinfo structure Pluse more */
@@ -1041,6 +1044,18 @@ struct sctp_association {
 	uint32_t sctp_frag_point;
 
 	uint32_t total_output_queue_size;
+
+	/* Application payload accounting for messages with snd_context != 0.
+	 * Protected by the association TCB lock. */
+	uint64_t media_submitted_payload_bytes;
+	uint64_t media_acked_payload_bytes;
+	uint64_t media_retransmitted_payload_bytes;
+	uint64_t media_abandoned_payload_bytes;
+	uint64_t media_canceled_payload_bytes;
+	uint64_t media_submitted_messages;
+	uint64_t media_canceled_messages;
+	uint64_t media_cancel_requests;
+	uint8_t media_cancel_active;
 
 	uint32_t sb_cc;		       /* shadow of sb_cc */
 	uint32_t sb_send_resv;     /* amount reserved on a send */

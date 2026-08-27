@@ -4427,6 +4427,44 @@ sctp_getopt(struct socket *so, int optname, void *optval, size_t *optsize,
 		}
 		break;
 	}
+	case SCTP_MEDIA_SENDER_STATS:
+	{
+		struct sctp_media_sender_stats *stats;
+		uint64_t completed;
+
+		SCTP_CHECK_AND_CAST(stats, optval, struct sctp_media_sender_stats,
+		                    *optsize);
+		SCTP_FIND_STCB(inp, stcb, stats->assoc_id);
+		if (stcb == NULL) {
+			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ,
+			                    EINVAL);
+			error = EINVAL;
+			break;
+		}
+		stats->version = USRSCTP_MEDIA_SENDER_API_VERSION;
+		stats->assoc_id = sctp_get_associd(stcb);
+		stats->submitted_payload_bytes =
+		    stcb->asoc.media_submitted_payload_bytes;
+		stats->acknowledged_payload_bytes =
+		    stcb->asoc.media_acked_payload_bytes;
+		stats->retransmitted_payload_bytes =
+		    stcb->asoc.media_retransmitted_payload_bytes;
+		stats->abandoned_payload_bytes =
+		    stcb->asoc.media_abandoned_payload_bytes;
+		stats->canceled_payload_bytes =
+		    stcb->asoc.media_canceled_payload_bytes;
+		completed = stats->acknowledged_payload_bytes +
+		            stats->abandoned_payload_bytes;
+		stats->queued_payload_bytes =
+		    completed >= stats->submitted_payload_bytes ? 0 :
+		    stats->submitted_payload_bytes - completed;
+		stats->submitted_messages = stcb->asoc.media_submitted_messages;
+		stats->canceled_messages = stcb->asoc.media_canceled_messages;
+		stats->cancel_requests = stcb->asoc.media_cancel_requests;
+		SCTP_TCB_UNLOCK(stcb);
+		*optsize = sizeof(struct sctp_media_sender_stats);
+		break;
+	}
 	case SCTP_PR_ASSOC_STATUS:
 	{
 		struct sctp_prstatus *sprstat;
@@ -4525,6 +4563,54 @@ sctp_setopt(struct socket *so, int optname, void *optval, size_t optsize,
 
 	error = 0;
 	switch (optname) {
+	case SCTP_CANCEL_MESSAGES:
+	{
+		struct sctp_cancel_messages *request;
+		struct sctp_tmit_chunk *last_skipped;
+		uint32_t canceled;
+
+		SCTP_CHECK_AND_CAST(request, optval, struct sctp_cancel_messages,
+		                    optsize);
+		if ((request->context == 0) || (request->reserved != 0)) {
+			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ,
+			                    EINVAL);
+			error = EINVAL;
+			break;
+		}
+		SCTP_FIND_STCB(inp, stcb, request->assoc_id);
+		if ((stcb == NULL) || (request->sid >= stcb->asoc.streamoutcnt)) {
+			if (stcb != NULL) {
+				SCTP_TCB_UNLOCK(stcb);
+			}
+			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ,
+			                    EINVAL);
+			error = EINVAL;
+			break;
+		}
+		if (!stcb->asoc.prsctp_supported) {
+			SCTP_TCB_UNLOCK(stcb);
+			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ,
+			                    EOPNOTSUPP);
+			error = EOPNOTSUPP;
+			break;
+		}
+		canceled = sctp_cancel_media_messages(stcb, request->sid,
+		                                      request->context,
+		                                      SCTP_SO_LOCKED);
+		if (canceled != 0) {
+			last_skipped = sctp_try_advance_peer_ack_point(stcb,
+			                                                   &stcb->asoc);
+			if (SCTP_TSN_GT(stcb->asoc.advanced_peer_ack_point,
+			                stcb->asoc.last_acked_seq)) {
+				send_forward_tsn(stcb, &stcb->asoc);
+			}
+			(void)last_skipped;
+			sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_SOCKOPT,
+			                  SCTP_SO_LOCKED);
+		}
+		SCTP_TCB_UNLOCK(stcb);
+		break;
+	}
 	case SCTP_NODELAY:
 	case SCTP_AUTOCLOSE:
 	case SCTP_AUTO_ASCONF:
